@@ -365,3 +365,23 @@ test_that("posterior draws must name every cell of the declared shape exactly on
   expect_error(run_code(post(theta[1]), dat), "size 1, but its declaration has size 3: missing theta\\[2\\]")
   expect_error(run_code(post(c(theta, `theta[4]` = 0.4)), dat), "extra theta\\[4\\]")
 })
+
+test_that("a Cholesky correlation factor with no prior is uniform in its below-diagonal entries", {
+  skip_if_no_stanc()
+  code <- "parameters { cholesky_factor_corr[3] L; array[2] cholesky_factor_corr[4] A; } model { }"
+  r <- tr(code)
+  expect_false(grepl("rlkj_corr_cholesky", r))
+  outs <- run_many(r, list(), 4000)
+  # Stan's density is constant in L[2, 1] and in L[3, 1:2], which lies in the unit disc: so
+  # L[2, 1] ~ U(-1, 1) and |L[3, 1:2]|^2 ~ U(0, 1). LKJ(1) would give E[L[2, 1]^2] = 1/4, not 1/3.
+  l21 <- vapply(outs, function(o) o$L[2, 1], 0)
+  expect_gt(ks.test(l21, "punif", -1, 1)$p.value, 1e-3)
+  expect_gt(ks.test(vapply(outs, function(o) sum(o$L[3, 1:2]^2), 0), "punif")$p.value, 1e-3)
+  # the fourth row of each array element lies in the unit ball: P(|x|^2 <= q) = q^(3/2)
+  a4 <- vapply(outs, function(o) sum(o$A[2, 4, 1:3]^2), 0)
+  expect_gt(ks.test(a4, function(q) q^1.5)$p.value, 1e-3)
+  for (i in 1:2) {
+    expect_equal(diag(tcrossprod(outs[[1]]$A[i, , ])), rep(1, 4))
+    expect_true(all(outs[[1]]$A[i, , ][upper.tri(diag(4))] == 0))
+  }
+})

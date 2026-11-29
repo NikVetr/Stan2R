@@ -1196,7 +1196,9 @@ translate_parameters <- function(ctx) {
   out
 }
 
-# parameters without a sampling statement: proper uniform priors on bounded supports
+# parameters without a sampling statement: proper uniform priors on bounded supports. Stan's
+# density is then constant in the free coordinates: the correlations of a corr_matrix (LKJ(1)),
+# but the below-diagonal entries of a cholesky_factor_corr (not LKJ(1) when K > 2).
 implicit_prior_draw <- function(name, s, ctx) {
   tr <- s$transform
   nm <- r_name(name)
@@ -1209,14 +1211,15 @@ implicit_prior_draw <- function(name, s, ctx) {
   one_draw <- function(like) switch(tr$kind,
     simplex = { ctx_use_helper(ctx, "rdirichlet"); paste0("rdirichlet(", like, ", 1)") },
     unit_vector = paste0("(function(z) z / sqrt(sum(z^2)))(rnorm(length(", like, ")))"),
-    cholesky_factor_corr = { ctx_use_helper(ctx, "rlkj_corr_cholesky"); paste0("rlkj_corr_cholesky(", like, ", 1)") },
+    cholesky_factor_corr = { ctx_use_helper(ctx, "runif_corr_cholesky"); paste0("runif_corr_cholesky(", like, ")") },
     corr_matrix = { ctx_use_helper(ctx, "rlkj_corr"); paste0("rlkj_corr(", like, ", 1)") },
     NULL)
+  note <- if (tr$kind == "cholesky_factor_corr") "implicit prior: uniform below-diagonal entries" else "implicit uniform prior"
   if (length(s$stype$array_dims) == 1 && !is.null(one_draw("x"))) {
     ctx$counter <- ctx$counter + 1L
     k <- paste0("i", ctx$counter, "__")
     elem <- paste0(nm, "[", k, strrep(", ", length(s$stype$dims)), "]")
-    return(c(paste0("for (", k, " in seq_len(dim(", nm, ")[1])) {  # implicit uniform prior"),
+    return(c(paste0("for (", k, " in seq_len(dim(", nm, ")[1])) {  # ", note),
              paste0("  ", elem, " <- ", one_draw(elem)), "}"))
   }
   if (length(s$stype$array_dims) == 0) {
@@ -1226,8 +1229,8 @@ implicit_prior_draw <- function(name, s, ctx) {
     }
     if (tr$kind == "unit_vector") return(paste0(nm, " <- (function(z) z / sqrt(sum(z^2)))(rnorm(length(", nm, ")))  # implicit uniform prior"))
     if (tr$kind == "cholesky_factor_corr") {
-      ctx_use_helper(ctx, "rlkj_corr_cholesky")
-      return(paste0(nm, " <- rlkj_corr_cholesky(", nm, ", 1)  # implicit uniform prior"))
+      ctx_use_helper(ctx, "runif_corr_cholesky")
+      return(paste0(nm, " <- runif_corr_cholesky(", nm, ")  # ", note))
     }
     if (tr$kind == "corr_matrix") {
       ctx_use_helper(ctx, "rlkj_corr")

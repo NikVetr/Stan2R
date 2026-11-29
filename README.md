@@ -100,7 +100,7 @@ Other utilities:
 - 57 distributions in Stan's parameterisations, for sampling statements and `*_lpdf`/`*_lpmf`/`*_cdf`/`*_lcdf`/`*_lccdf`/`*_rng` calls, including multivariate ones (`multi_normal`, `multi_normal_cholesky`, `multi_student_t`, `dirichlet`, `lkj_corr_cholesky`, `wishart`, ...), plus the GLM forms `normal_id_glm`, `bernoulli_logit_glm`, `poisson_log_glm` and `neg_binomial_2_log_glm`.
 - Truncation `T[L, U]`, and declared bounds on parameters (a bounded prior is drawn from the distribution truncated to the bounds; with both, from their intersection). In the density modes an outcome outside `T[L, U]` has density 0, as in Stan.
 - Sampling statements and `target += dist_lpdf(y | ...)` terms, `to_vector(x) ~ ...`, mixtures written with `log_sum_exp(...)`, `log_mix(...)`, or an accumulator (`lp[k] = log(w[k]) + dist_lpdf(y[n] | ...); target += log_sum_exp(lp)`).
-- Parameters without a sampling statement whose implied prior is proper: bounded reals (uniform), `simplex`, `unit_vector`, `cholesky_factor_corr`, `corr_matrix`.
+- Parameters without a sampling statement whose implied prior is proper: bounded reals (uniform), `simplex`, `unit_vector`, `corr_matrix` (LKJ(1)), and `cholesky_factor_corr`, which, as in Stan, is uniform in its below-diagonal entries (not LKJ(1) when K > 2).
 - User-defined distributions: simulated with their `_rng` function, or, if there is none, by translating the `_lpdf` body as a small model of its first argument.
 - In the prior modes, statements are reordered so each parameter is drawn before the quantities that use it.
 

@@ -275,6 +275,21 @@ rlkj_corr_cholesky <- function(like, eta) {
   t(R)
 }'),
 
+  runif_corr_cholesky = list(code = '
+# uniform in the below-diagonal entries of a Cholesky correlation factor, Stan\'s model when the
+# factor has no prior (not LKJ(1) for K > 2): row k\'s off-diagonal entries are uniform in the unit ball
+runif_corr_cholesky <- function(like) {
+  K <- nrow(like)
+  L <- diag(K)
+  for (k in seq_len(K)[-1]) {
+    z <- rnorm(k - 1)
+    x <- z / sqrt(sum(z^2)) * runif(1)^(1 / (k - 1))
+    L[k, seq_len(k - 1)] <- x
+    L[k, k] <- sqrt(1 - sum(x^2))
+  }
+  L
+}'),
+
   rlkj_corr = list(code = '
 rlkj_corr <- function(like, eta) tcrossprod(rlkj_corr_cholesky(like, eta))', needs = "rlkj_corr_cholesky"),
 
