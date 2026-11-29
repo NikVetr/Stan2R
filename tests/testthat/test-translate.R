@@ -148,3 +148,42 @@ test_that("likelihood terms reached through local variables are not dropped", {
   expect_s3_class(err, "stan2r_unsupported")
   expect_match(conditionMessage(err), "computed from observed data")
 })
+
+# Stan's semantics for the cases below: the target is the sum of every density term, a sampling
+# statement on an expression scores the expression, and T[L, U] and declared bounds both restrict
+# the support (Stan Reference Manual, "Statements" and "Truncated distributions").
+
+test_that("affine left-hand sides invert to the value whose expression was drawn", {
+  skip_if_no_stanc()
+  # with the normal draw fixed at z, the returned x must satisfy f(x) = z for the Stan expression f
+  z <- 0.7
+  forms <- list("x - 1" = function(x) x - 1, "x + 1" = function(x) x + 1, "1 - x" = function(x) 1 - x,
+                "(x - 3) / 2" = function(x) (x - 3) / 2, "(3 - x) / 2" = function(x) (3 - x) / 2,
+                "-(x - 1)" = function(x) -(x - 1), "2 * x - 3" = function(x) 2 * x - 3,
+                "-x - 2" = function(x) -x - 2, "(x - 1) * 4 + 2" = function(x) (x - 1) * 4 + 2,
+                "5 - 2 * x" = function(x) 5 - 2 * x)
+  fixed_draw <- function(code, dat = list()) {
+    env <- new.env()
+    env$dat <- dat
+    env$rnorm <- function(n, mean = 0, sd = 1) mean + sd * rep(z, n)
+    eval(parse(text = code), envir = env)
+    env$out
+  }
+  for (f in names(forms)) {
+    out <- fixed_draw(tr(paste0("parameters { real x; } model { ", f, " ~ normal(0, 1); }")))
+    expect_equal(forms[[f]](out$x), z, info = f)
+  }
+  # observed outcomes are inverted the same way
+  out <- fixed_draw(tr("data { real y; } parameters { real mu; } model { mu ~ normal(0, 1); y - 1 ~ normal(mu, 1); }",
+                       dat = list(y = 0)), list(y = 0))
+  expect_equal(out$y - 1, out$mu + z)
+  # and the density of the expression is scored at the same point
+  dens <- run_code(tr("data { real y; } parameters { real mu; } model { mu ~ normal(0, 1); (y - 3) / 2 ~ normal(mu, 1); }",
+                      "posterior_density", dat = list(y = 4), samps = data.frame(mu = 0.25)), list(y = 4))
+  expect_equal(dens$y, dnorm((4 - 3) / 2, 0.25, 1) / 2)
+  # a subtracted offset maps the declared bound too: x > 0 means x - 1 > -1
+  code <- tr("parameters { real<lower=0> x; } model { x - 1 ~ normal(0, 1); }")
+  xs <- vapply(run_many(code, list(), 4000, seed = 11), `[[`, 0, "x")
+  expect_true(all(xs > 0))
+  expect_gt(ks.test(xs - 1, function(q) (pnorm(q) - pnorm(-1)) / (1 - pnorm(-1)))$p.value, 1e-3)
+})

@@ -35,7 +35,7 @@ affine_decompose <- function(e, b) {
   scalar_other <- type_rank(other$type) == 0
   switch(e$op,
     "+" = list(target = inner$target, s = inner$s, o = bin(inner$o, "+", other)),
-    "-" = if (in_l) list(target = inner$target, s = inner$s, o = bin(inner$o, "-", other))
+    "-" = if (in_l) list(target = inner$target, s = inner$s, o = if (is.null(inner$o)) neg(other) else bin(inner$o, "-", other))
           else list(target = inner$target, s = neg(inner$s), o = bin(other, "-", inner$o)),
     "*" = , ".*" = if (e$op == "*" && !scalar_other && type_rank(e$type) > 0) NULL else
       list(target = inner$target, s = bin(other, ".*", inner$s), o = if (is.null(inner$o)) NULL else bin(other, ".*", inner$o)),
@@ -75,7 +75,12 @@ affine_outcome <- function(e, ctx) {
 # R code: v = (draw - o) / s
 affine_inverse_code <- function(aff, draw, ctx) {
   out <- draw
-  if (!is.null(aff$o)) out <- paste0("(", out, ") - ", wrap(translate_expr(aff$o, ctx), PREC_ADD + 1))
+  if (!is.null(aff$o)) {
+    negated <- identical(aff$o$node, "PrefixOp") && aff$o$op == "-"
+    o <- wrap(translate_expr(if (negated) aff$o$arg else aff$o, ctx), PREC_ADD + 1)
+    if (startsWith(o, "-")) o <- paste0("(", o, ")")
+    out <- paste0("(", out, if (negated) ") + " else ") - ", o)
+  }
   if (!is.null(aff$s)) out <- paste0("(", out, ") / ", wrap(translate_expr(aff$s, ctx), PREC_MUL + 1))
   out
 }
