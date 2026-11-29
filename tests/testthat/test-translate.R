@@ -245,3 +245,27 @@ test_that("observations outside T[L, U] have density zero", {
     expect_equal(out$y, expected, info = y)
   }
 })
+
+test_that("ordinal outcomes use the cutpoints of their own observation", {
+  skip_if_no_stanc()
+  cuts <- matrix(c(-1, 1, -2, 0, 0, 3), 3, byrow = TRUE)
+  probs <- function(eta, c, link) -diff(c(1, link(eta - c), 0))
+  for (dist in c("ordered_logistic", "ordered_probit")) {
+    link <- if (dist == "ordered_logistic") plogis else pnorm
+    code <- sprintf("data { array[3] int y; vector[3] eta; array[3] vector[2] cuts; } model { y ~ %s(eta, cuts); }", dist)
+    dat <- list(y = c(1L, 2L, 3L), eta = c(0, 0.5, 1), cuts = cuts)
+    out <- run_code(tr(code, "prior_density", dat = dat), dat)
+    expected <- vapply(1:3, function(i) probs(dat$eta[i], cuts[i, ], link)[dat$y[i]], 0)
+    expect_equal(out$y, expected, info = dist)
+    # draws: each observation's category frequencies follow its own cutpoints
+    draws <- vapply(run_many(tr(code, dat = dat), dat, 4000, seed = 5), `[[`, numeric(3), "y")
+    for (i in 1:3) {
+      fit <- chisq.test(tabulate(draws[i, ], 3), p = probs(dat$eta[i], cuts[i, ], link))
+      expect_gt(fit$p.value, 1e-3, label = paste(dist, i))
+    }
+  }
+  # a scalar eta with an array outcome draws one category per element
+  code <- "data { array[3] int y; real eta; vector[2] c; } model { y ~ ordered_probit(eta, c); }"
+  dat <- list(y = c(1L, 1L, 1L), eta = 0, c = c(-1, 1))
+  expect_length(run_code(tr(code, dat = dat), dat)$y, 3)
+})

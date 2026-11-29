@@ -92,3 +92,52 @@ test_that("unknown library functions are explicit errors naming the line", {
   expect_equal(err$line, 6L)
   expect_match(conditionMessage(err), "owens_t")
 })
+
+test_that("gp_exp_quad_cov covers its self, cross-covariance and per-dimension overloads", {
+  skip_if_no_stanc()
+  k <- function(a, b, sigma, l) sigma^2 * exp(-sum(((a - b) / l)^2) / 2)
+  gram <- function(x1, x2, sigma, l) {
+    x1 <- as.matrix(x1)
+    x2 <- as.matrix(x2)
+    outer(seq_len(nrow(x1)), seq_len(nrow(x2)), Vectorize(function(i, j) k(x1[i, ], x2[j, ], sigma, l)))
+  }
+  # unequal and equal input lengths (the equal case once recycled silently)
+  for (n2 in c(3, 2)) {
+    x1 <- c(0, 1)
+    x2 <- c(0, 1, 2.5)[seq_len(n2)]
+    r <- expr_case(c("array[2] real x1;", sprintf("array[%d] real x2;", n2)),
+                   c(sprintf("matrix[2, %d] K = gp_exp_quad_cov(x1, x2, 1.5, 2);", n2),
+                     "matrix[2, 2] S = gp_exp_quad_cov(x1, 1.5, 2);"),
+                   list(x1 = x1, x2 = x2))
+    expect_equal(r$out$K, gram(x1, x2, 1.5, 2), info = n2)
+    expect_equal(unname(r$out$S), gram(x1, x1, 1.5, 2))
+  }
+  # arrays of vectors (one input per row), with one length scale per dimension
+  X1 <- matrix(c(0, 1, 2, 0.5, -1, 0), 3)
+  X2 <- matrix(c(1, -1, 0, 2), 2)
+  l <- c(0.7, 2)
+  r <- expr_case(c("array[3] vector[2] X1;", "array[2] vector[2] X2;", "array[2] real l;"),
+                 c("matrix[3, 2] K = gp_exp_quad_cov(X1, X2, 0.8, l);", "matrix[3, 3] S = gp_exp_quad_cov(X1, 0.8, l);",
+                   "matrix[3, 3] S1 = gp_exp_quad_cov(X1, 0.8, 1.3);"),
+                 list(X1 = X1, X2 = X2, l = l))
+  expect_equal(r$out$K, gram(X1, X2, 0.8, l))
+  expect_equal(r$out$S, gram(X1, X1, 0.8, l))
+  expect_equal(unname(r$out$S1), gram(X1, X1, 0.8, 1.3))
+})
+
+test_that("triangular solves keep matrix shapes and use only the lower triangle", {
+  skip_if_no_stanc()
+  A <- matrix(c(2, 0.5, -1, 9, 1.5, 0.3, 9, 9, 3), 3)  # upper triangle (9s) must be ignored
+  low <- A * lower.tri(A, diag = TRUE)
+  B <- matrix(1:6, 3)
+  b <- c(1, -2, 0.5)
+  C <- matrix(1:6, 2)
+  r <- expr_case(c("matrix[3, 3] A;", "matrix[3, 2] B;", "vector[3] b;", "row_vector[3] w;", "matrix[2, 3] C;"),
+                 c("matrix[3, 2] X = mdivide_left_tri_low(A, B);", "vector[3] x = mdivide_left_tri_low(A, b);",
+                   "row_vector[3] y = mdivide_right_tri_low(w, A);", "matrix[2, 3] Y = mdivide_right_tri_low(C, A);"),
+                 list(A = A, B = B, b = b, w = b, C = C))
+  expect_equal(r$out$X, solve(low, B))
+  expect_equal(r$out$x, as.vector(solve(low, b)))
+  expect_equal(r$out$y, as.vector(b %*% solve(low)))
+  expect_equal(r$out$Y, C %*% solve(low))
+})

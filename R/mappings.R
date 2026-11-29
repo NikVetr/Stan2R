@@ -166,6 +166,26 @@ fn_mdivide_right <- function(args, e, ctx) {
   if (la_kind(e$type) == "row_vector") rx(paste0("as.vector(", code, ")")) else rx(code, PREC_SPECIAL)
 }
 
+# triangular solves use only the lower triangle of A, as in Stan; b may be a vector or a matrix
+fn_mdivide_left_tri_low <- function(args, e, ctx) {
+  code <- paste0("forwardsolve(", args[[1]]$code, ", ", args[[2]]$code, ")")
+  rx(if (la_kind(e$type) == "vector") paste0("as.vector(", code, ")") else code)
+}
+fn_mdivide_right_tri_low <- function(args, e, ctx) {
+  if (la_kind(e$type) == "row_vector") {
+    return(rx(paste0("as.vector(forwardsolve(", args[[2]]$code, ", ", args[[1]]$code, ", transpose = TRUE))")))
+  }
+  rx(paste0("t(forwardsolve(", args[[2]]$code, ", t(", args[[1]]$code, "), transpose = TRUE))"))
+}
+
+# gp_exp_quad_cov(x, sigma, l), and gp_exp_quad_cov(x1, x2, sigma, l) for the covariance between two
+# sets of inputs; l is one length scale or one per input dimension
+fn_gp_exp_quad_cov <- function(args, e, ctx) {
+  n <- length(args)
+  tpl <- sprintf("{(%d)}^2 * exp(-gp_sq_dist({1}, {%d}, {%d}) / 2)", n - 1, if (n == 4) 2 else 1, n)
+  fn_tpl(tpl, PREC_MUL, "gp_sq_dist")(args, e, ctx)
+}
+
 fn_lkj_rng <- function(helper) function(args, e, ctx) {
   ctx_use_helper(ctx, helper)
   rx(paste0(helper, "(diag(", args[[1]]$code, "), ", args[[2]]$code, ")"))
@@ -250,12 +270,12 @@ stan_function_map <- list(
   log_determinant_spd = fn_tpl("as.numeric(determinant({1})$modulus)"),
   inverse = fn_rename("solve"), inverse_spd = fn_rename("solve"), chol2inv = fn_tpl("chol2inv(t({1}))"),
   cholesky_decompose = fn_tpl("t(chol({1}))"), mdivide_left = fn_rename("solve"), mdivide_left_spd = fn_rename("solve"),
-  mdivide_left_tri_low = fn_tpl("as.vector(forwardsolve({1}, {2}))"), mdivide_right_tri_low = fn_mdivide_right,
+  mdivide_left_tri_low = fn_mdivide_left_tri_low, mdivide_right_tri_low = fn_mdivide_right_tri_low,
   mdivide_right = fn_mdivide_right, mdivide_right_spd = fn_mdivide_right,
   eigenvalues_sym = fn_eigen("values"), eigenvectors_sym = fn_eigen("vectors"),
   singular_values = fn_tpl("svd({1})$d"), qr_thin_Q = fn_helper("qr_thin_Q"), qr_thin_R = fn_helper("qr_thin_R"),
-  qr_Q = fn_helper("qr_Q"), qr_R = fn_helper("qr_R"), gp_exp_quad_cov = fn_tpl("{(2)}^2 * exp(-as.matrix(dist({1}))^2 / (2 * {(3)}^2))", PREC_MUL),
-  cov_exp_quad = fn_tpl("{(2)}^2 * exp(-as.matrix(dist({1}))^2 / (2 * {(3)}^2))", PREC_MUL), matrix_exp = fn_tpl("expm::expm({1})"), matrix_power = fn_helper("matrix_power"),
+  qr_Q = fn_helper("qr_Q"), qr_R = fn_helper("qr_R"), gp_exp_quad_cov = fn_gp_exp_quad_cov,
+  cov_exp_quad = fn_gp_exp_quad_cov, matrix_exp = fn_tpl("expm::expm({1})"), matrix_power = fn_helper("matrix_power"),
   distance = fn_tpl("sqrt(sum(({(1)} - {(2)})^2))"), squared_distance = fn_tpl("sum(({(1)} - {(2)})^2)"),
   norm1 = fn_tpl("sum(abs({1}))"), norm2 = fn_tpl("sqrt(sum({(1)}^2))"),
   # random number generators whose signature differs from the distribution's

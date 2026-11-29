@@ -2315,10 +2315,13 @@
       # Reads data from the list `dat`; every top-level Stan variable is returned in `out`.
       
       # helper functions
-      # P(y = k) = inv_logit(eta - c[k - 1]) - inv_logit(eta - c[k]), with c[0] = -Inf, c[K] = Inf
-      rordered_logistic <- function(eta, c) {
-        vapply(eta, function(e) {
-          p <- -diff(c(1, plogis(e - c), 0))
+      # P(y = k) = inv_logit(eta - c[k - 1]) - inv_logit(eta - c[k]), with c[0] = -Inf, c[K] = Inf;
+      # c is one cutpoint vector, or a matrix with the cutpoints of outcome i in row i
+      rordered_logistic <- function(n, eta, c) {
+        eta <- rep_len(eta, n)
+        vapply(seq_len(n), function(i) {
+          ci <- if (is.matrix(c)) c[i, ] else c
+          p <- -diff(c(1, plogis(eta[i] - ci), 0))
           sample.int(length(p), 1, prob = p)
         }, numeric(1))
       }
@@ -2345,7 +2348,7 @@
       #### model ####
       #~~~~~~~~~~~~~#
       
-      y <- rordered_logistic(x * beta, c)
+      y <- rordered_logistic(length(y), x * beta, c)
       
       #~~~~~~~~~~~~~~#
       #### output ####

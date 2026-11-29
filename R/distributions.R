@@ -176,10 +176,10 @@ stan_distributions <- function() {
                        discrete = TRUE, helpers = "rcategorical"),
     categorical_logit = dist("beta", r = "rcategorical({n}, softmax({beta}))", d = "log_softmax({beta})[{y}]",
                              discrete = TRUE, helpers = c("rcategorical", "softmax", "log_softmax")),
-    ordered_logistic = dist(c("eta", "c"), r = "rordered_logistic({eta}, {c})",
+    ordered_logistic = dist(c("eta", "c"), r = "rordered_logistic({n}, {eta}, {c})",
                             d = "dordered_logistic({y}, {eta}, {c})", discrete = TRUE,
                             helpers = c("rordered_logistic", "dordered_logistic")),
-    ordered_probit = dist(c("eta", "c"), r = "rordered_probit({eta}, {c})",
+    ordered_probit = dist(c("eta", "c"), r = "rordered_probit({n}, {eta}, {c})",
                           d = "dordered_probit({y}, {eta}, {c})", discrete = TRUE,
                           helpers = c("rordered_probit", "dordered_probit")),
     # multivariate

@@ -114,14 +114,29 @@ qbeta_binomial <- function(p, N, alpha, beta) {
   }, p, N, alpha, beta)
 }'),
 
+  gp_sq_dist = list(code = '
+# squared distances between inputs x1[i] and x2[j] (elements of real arrays, rows of arrays of
+# vectors), each input dimension divided by its length scale
+gp_sq_dist <- function(x1, x2, length_scale) {
+  x1 <- as.matrix(x1)
+  x2 <- as.matrix(x2)
+  length_scale <- rep_len(length_scale, ncol(x1))
+  d <- matrix(0, nrow(x1), nrow(x2))
+  for (k in seq_len(ncol(x1))) d <- d + outer(x1[, k] / length_scale[k], x2[, k] / length_scale[k], "-")^2
+  d
+}'),
+
   rcategorical = list(code = '
 rcategorical <- function(n, theta) sample.int(length(theta), n, replace = TRUE, prob = theta)'),
 
   rordered_logistic = list(code = '
-# P(y = k) = inv_logit(eta - c[k - 1]) - inv_logit(eta - c[k]), with c[0] = -Inf, c[K] = Inf
-rordered_logistic <- function(eta, c) {
-  vapply(eta, function(e) {
-    p <- -diff(c(1, plogis(e - c), 0))
+# P(y = k) = inv_logit(eta - c[k - 1]) - inv_logit(eta - c[k]), with c[0] = -Inf, c[K] = Inf;
+# c is one cutpoint vector, or a matrix with the cutpoints of outcome i in row i
+rordered_logistic <- function(n, eta, c) {
+  eta <- rep_len(eta, n)
+  vapply(seq_len(n), function(i) {
+    ci <- if (is.matrix(c)) c[i, ] else c
+    p <- -diff(c(1, plogis(eta[i] - ci), 0))
     sample.int(length(p), 1, prob = p)
   }, numeric(1))
 }'),
@@ -129,13 +144,18 @@ rordered_logistic <- function(eta, c) {
   dordered_logistic = list(code = '
 dordered_logistic <- function(y, eta, c) {
   eta <- rep_len(eta, length(y))
-  vapply(seq_along(y), function(i) log(-diff(c(1, plogis(eta[i] - c), 0)))[y[i]], numeric(1))
+  vapply(seq_along(y), function(i) {
+    ci <- if (is.matrix(c)) c[i, ] else c
+    log(-diff(c(1, plogis(eta[i] - ci), 0)))[y[i]]
+  }, numeric(1))
 }'),
 
   rordered_probit = list(code = '
-rordered_probit <- function(eta, c) {
-  vapply(eta, function(e) {
-    p <- -diff(c(1, pnorm(e - c), 0))
+rordered_probit <- function(n, eta, c) {
+  eta <- rep_len(eta, n)
+  vapply(seq_len(n), function(i) {
+    ci <- if (is.matrix(c)) c[i, ] else c
+    p <- -diff(c(1, pnorm(eta[i] - ci), 0))
     sample.int(length(p), 1, prob = p)
   }, numeric(1))
 }'),
@@ -143,7 +163,10 @@ rordered_probit <- function(eta, c) {
   dordered_probit = list(code = '
 dordered_probit <- function(y, eta, c) {
   eta <- rep_len(eta, length(y))
-  vapply(seq_along(y), function(i) log(-diff(c(1, pnorm(eta[i] - c), 0)))[y[i]], numeric(1))
+  vapply(seq_along(y), function(i) {
+    ci <- if (is.matrix(c)) c[i, ] else c
+    log(-diff(c(1, pnorm(eta[i] - ci), 0)))[y[i]]
+  }, numeric(1))
 }'),
 
   rdirichlet = list(code = '
