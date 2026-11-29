@@ -12,6 +12,18 @@ stan_range <- function(a, b) if (b >= a) a:b else integer(0)'),
 # Stan (C++) integer modulus: the result takes the sign of the dividend
 stan_modulus <- function(a, b) a - b * trunc(a / b)'),
 
+  check_draw_shape = list(code = '
+# stop when a posterior draw lacks indexed columns of its declared size, or has extra ones
+check_draw_shape <- function(name, value, declared) {
+  supplied <- if (is.null(dim(value))) length(value) else dim(value)
+  if (all(supplied == declared)) return(invisible(NULL))
+  cell <- function(i) paste0(name, "[", paste(i, collapse = ","), "]")
+  problems <- c(if (any(supplied < declared)) paste("missing", cell(ifelse(supplied < declared, supplied + 1, 1))),
+                if (any(supplied > declared)) paste("extra", cell(ifelse(supplied > declared, declared + 1, 1))))
+  stop("Stan2R: draws for \'", name, "\' have size ", paste(supplied, collapse = " x "), ", but its declaration has size ",
+       paste(declared, collapse = " x "), ": ", paste(problems, collapse = ", "), call. = FALSE)
+}'),
+
   stan_round = list(code = '
 # Stan rounds halves away from zero (R rounds them to even)
 stan_round <- function(x) sign(x) * floor(abs(x) + 0.5)'),
@@ -382,6 +394,13 @@ matrix_power <- function(m, k) {
   out
 }')
 )
+
+# a runtime helper as an R function, for a check the translator can make itself
+runtime_helper_function <- function(name) {
+  env <- new.env(parent = baseenv())
+  eval(parse(text = runtime_helpers[[name]]$code), envir = env)
+  env[[name]]
+}
 
 # resolve helper dependencies and return their source in a stable order
 helper_source <- function(names) {

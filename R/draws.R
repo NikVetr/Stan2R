@@ -27,14 +27,31 @@ draw_indices <- function(var_name, cols) {
   parts <- strsplit(idx, "[,.]\\s*")
   lens <- lengths(parts)
   if (length(unique(lens)) != 1) stop("Stan2R: inconsistent index depth in draws for '", var_name, "'", call. = FALSE)
-  matrix(as.integer(unlist(parts)), nrow = length(cols), byrow = TRUE)
+  ix <- matrix(as.integer(unlist(parts)), nrow = length(cols), byrow = TRUE)
+  if (any(ix < 1)) stop("Stan2R: draws column '", cols[which(ix < 1, arr.ind = TRUE)[1, 1]], "' has an index below 1", call. = FALSE)
+  ix
 }
 
-# one draw (a named numeric vector of a row) -> array shaped by the index columns
+# CmdStan names of the cells in the rows of an index matrix
+cell_names <- function(var_name, ix) paste0(var_name, "[", apply(ix, 1, paste, collapse = ","), "]")
+
+# one draw (a named numeric vector of a row) -> array shaped by the index columns,
+# which must name every cell up to the largest index exactly once
 shape_draw <- function(var_name, values, cols) {
   ix <- draw_indices(var_name, cols)
-  if (ncol(ix) == 0) return(unname(values[[1]]))
+  if (ncol(ix) == 0) {
+    if (length(cols) > 1) stop("Stan2R: draws for '", var_name, "' have ", length(cols), " columns for a scalar", call. = FALSE)
+    return(unname(values[[1]]))
+  }
+  dup <- duplicated(ix)
+  if (any(dup)) stop("Stan2R: draws have more than one column for ", cell_names(var_name, ix[dup, , drop = FALSE])[1], call. = FALSE)
   dims <- apply(ix, 2, max)
+  if (nrow(ix) < prod(dims)) {
+    grid <- as.matrix(expand.grid(lapply(dims, seq_len)))
+    missing <- setdiff(cell_names(var_name, grid), cell_names(var_name, ix))
+    stop("Stan2R: draws for '", var_name, "' are missing ", length(missing), " column(s): ",
+         paste(utils::head(missing, 5), collapse = ", "), if (length(missing) > 5) ", ...", call. = FALSE)
+  }
   if (length(dims) == 1) {
     out <- rep(NA_real_, dims)
     out[ix[, 1]] <- values
@@ -58,14 +75,29 @@ munge_samps <- function(var_name, df) {
   lapply(seq_len(nrow(df)), shape_row)
 }
 
-# R literal for a parameter's value in draw `sample_index`
+# R code assigning a parameter its value in draw `sample_index`. Sizes that are
+# integer literals are checked here; others (sizes from data) by a line in the script.
 draw_value_code <- function(samps, sample_index, name, decl, ctx) {
   cols <- grep(draw_columns_pattern(name), names(samps), value = TRUE)
   if (!length(cols)) stop(sprintf("Stan2R: parameter '%s' (line %d) not found in samps", name, decl$line), call. = FALSE)
   if (sample_index < 1 || sample_index > nrow(samps)) stop("Stan2R: sample_index ", sample_index, " is outside samps", call. = FALSE)
+  dims <- vapply(c(decl$stype$array_dims, decl$stype$dims), function(d) translate_expr(d, ctx)$code, "")
+  depth <- ncol(draw_indices(name, cols))
+  if (depth != length(dims)) {
+    stop(sprintf("Stan2R: draws columns for '%s' have %d indices, but it is declared (line %d) with %d",
+                 name, depth, decl$line, length(dims)), call. = FALSE)
+  }
   value <- shape_draw(name, vapply(cols, function(cl) as.numeric(samps[[cl]][sample_index]), 0), cols)
-  rank <- length(decl$stype$array_dims) + length(decl$stype$dims)
-  r_literal(value, rank)
+  code <- paste0(r_name(name), " <- ", r_literal(value, length(dims)))
+  if (!length(dims)) return(code)
+  if (all(grepl("^[0-9]+$", dims))) {
+    tryCatch(runtime_helper_function("check_draw_shape")(name, value, as.integer(dims)),
+             error = function(e) stop(conditionMessage(e), sprintf(" (declared on line %d)", decl$line), call. = FALSE))
+    return(code)
+  }
+  ctx_use_helper(ctx, "check_draw_shape")
+  size <- if (length(dims) == 1) dims else paste0("c(", paste(dims, collapse = ", "), ")")
+  c(code, paste0("check_draw_shape(\"", name, "\", ", r_name(name), ", ", size, ")"))
 }
 
 r_literal <- function(value, rank) {

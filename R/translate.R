@@ -1184,7 +1184,7 @@ translate_parameters <- function(ctx) {
     for (v in s$vars) {
       if (s$stype$base == "tuple") stan2r_unsupported("tuple parameters", s$line, "tuples")
       if (ctx$posterior) {
-        code <- c(code, paste0(r_name(v$name), " <- ", draw_value_code(ctx$samps, ctx$sample_index, v$name, s, ctx)))
+        code <- c(code, draw_value_code(ctx$samps, ctx$sample_index, v$name, s, ctx))
       } else {
         code <- c(code, paste0(r_name(v$name), " <- ", alloc_code(s$stype, ctx)))
         if (!(v$name %in% ctx$drawn_params)) code <- c(code, implicit_prior_draw(v$name, s, ctx))

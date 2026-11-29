@@ -341,3 +341,27 @@ test_that("density modes multiply every factor of an observed variable", {
   out <- run_code(tr(code, "posterior_density", dat = dat, samps = data.frame(mu = 0.5)), dat)
   expect_equal(out$y, dnorm(dat$y, 0.5, 1) * c(1, dnorm(-1.2, 0, 10)) * dnorm(dat$y, 1, 2))
 })
+
+test_that("posterior draws must name every cell of the declared shape exactly once", {
+  skip_if_no_stanc()
+  code <- "data { int N; vector[N] y; } parameters { vector[N] theta; matrix[2, 2] m; }
+           model { theta ~ normal(0, 1); to_vector(m) ~ std_normal(); y ~ normal(theta, 1); }"
+  dat <- list(N = 3, y = c(0, 0, 0))
+  m <- c(`m[1,1]` = 1, `m[2,1]` = 2, `m[1,2]` = 3, `m[2,2]` = 4)
+  post <- function(theta, m_cols = m) {
+    samps <- as.data.frame(as.list(c(theta, m_cols)), check.names = FALSE)
+    tr(code, "posterior_predictive", dat = dat, samps = samps)
+  }
+  theta <- c(`theta[1]` = 0.1, `theta[2]` = 0.2, `theta[3]` = 0.3)
+  expect_equal(run_code(post(theta), dat)$theta, c(0.1, 0.2, 0.3))
+  # problems visible in the columns themselves stop the translation
+  expect_error(post(theta[-2]), "missing 1 column\\(s\\): theta\\[2\\]")
+  expect_error(post(theta, m[-2]), "missing 1 column\\(s\\): m\\[2,1\\]")
+  expect_error(post(c(theta, `theta.1.` = 0.5)), "more than one column for theta\\[1\\]")
+  expect_error(post(c(`theta[0]` = 0, theta)), "index below 1")
+  expect_error(post(c(theta = 0.1)), "'theta' have 0 indices, but it is declared \\(line 1\\) with 1")
+  # a literal size is checked during translation, a size from data when the script runs
+  expect_error(post(theta, m[c(1, 3)]), "size 1 x 2, but its declaration has size 2 x 2: missing m\\[2,1\\]")
+  expect_error(run_code(post(theta[1]), dat), "size 1, but its declaration has size 3: missing theta\\[2\\]")
+  expect_error(run_code(post(c(theta, `theta[4]` = 0.4)), dat), "extra theta\\[4\\]")
+})

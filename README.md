@@ -83,7 +83,7 @@ r_code <- parse_Stan(stan_code, dat = dat, samps = draws, sample_index = 10, pos
 r_code <- parse_Stan(stan_code, dat = dat, samps = draws, sample_index = 10, post_pred_sim = TRUE, sim = FALSE)
 ```
 
-The generated script reads data from a list called `dat` and leaves every top-level variable in a list called `out`; in density mode, the observed variables in `out` hold their pointwise densities. `stan2r(program, mode = ...)` is the same translator with named modes (`"prior_predictive"`, `"posterior_predictive"`, `"posterior_density"`, `"prior_density"`), and `stan_program()` returns the parsed, typed program.
+In the posterior modes `samps` needs one column for every element of each parameter (`theta[1]`, ..., or their `data.frame()` form); a missing, repeated or extra column is an error, and a size set by data is checked when the script runs. The generated script reads data from a list called `dat` and leaves every top-level variable in a list called `out`; in density mode, the observed variables in `out` hold their pointwise densities. `stan2r(program, mode = ...)` is the same translator with named modes (`"prior_predictive"`, `"posterior_predictive"`, `"posterior_density"`, `"prior_density"`), and `stan_program()` returns the parsed, typed program.
 
 Other utilities:
 
