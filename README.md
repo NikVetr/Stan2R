@@ -109,6 +109,7 @@ Other utilities:
 Stan2R stops with an error that names the construct and its line rather than writing code that does not simulate from the model:
 
 - improper priors (a parameter with no sampling statement and an unbounded support);
+- more than one density factor for a variable that the mode draws, such as `x ~ normal(0, 1); x ~ normal(10, 1);` or `b ~ normal(0, 5); b[1] ~ normal(0, 1);` (Stan's distribution is then their normalised product, not the last draw). Factors on different elements are fine when their indices show it: integer literals, ranges, and loop variables such as `y[1] ~ ...; for (t in 2:T) y[t] ~ ...`; an index Stan2R cannot tell apart, such as `y[idx[n]]` in a loop, counts as repeated. In the density modes the factors of an observed variable are multiplied;
 - sampling statements on transformed parameters, local variables, or expressions such as `log(y) ~ normal(...)` (they need an inverse transform and a Jacobian);
 - `target +=` increments that are not density terms (e.g. Jacobians or hand-written log densities) in the prior modes;
 - user-defined densities whose body is not built from Stan's own densities, and `_lp` functions;

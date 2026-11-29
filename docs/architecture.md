@@ -62,6 +62,12 @@ flowchart LR
     draw (posterior modes). Sampling statements on transformed parameters or
     local variables, free-form `target +=` terms, and improper priors are
     explicit `stan2r_unsupported` errors with the construct and line.
+  - Before translation, `check_repeated_factors()` finds the sampling
+    statements that draw each variable and rejects a variable with more than
+    one density factor (two statements on overlapping elements, or one
+    statement repeated by a loop without changing its index). Elements are told
+    apart by integer literals, ranges and loop variables; anything not provably
+    distinct counts as repeated. Density modes add the log densities instead.
   - Declared bounds on a parameter truncate its prior (inverse-CDF sampling, or
     rejection when no quantile function exists), unless the bound equals the
     distribution's support; with an explicit `T[L, U]` the draw uses the

@@ -220,7 +220,179 @@ analyse_model <- function(ctx) {
   ctx$observed_dependent <- observed_dependent(tp_model, ctx)
   data_names <- names(ctx$sym)[vapply(ctx$sym, function(x) x$role %in% c("data", "tdata"), logical(1))]
   ctx$data_dependent <- observed_dependent(tp_model, ctx, from = data_names)
+  check_repeated_factors(model, ctx)
   invisible(NULL)
+}
+
+#### repeated density factors ####
+
+# Each sampling statement multiplies Stan's density by a factor. A variable that this mode draws
+# must get exactly one factor per element: with two (`x ~ normal(0, 1); x ~ normal(10, 1);`) its
+# distribution is their normalised product, which drawing statement by statement (the last draw
+# overwriting the first) does not reproduce, so such models stop with an error. Elements are told
+# apart by literal indices and loop variables; anything not provably distinct counts as repeated.
+check_repeated_factors <- function(stmts, ctx) {
+  drawn <- function(b) {
+    role <- sym_role(ctx, b)
+    (role == "param" && !ctx$posterior) || (role %in% c("data", "tdata") && ctx$sim)
+  }
+  sites <- list()
+  n_if <- 0L
+  add_site <- function(outcome, s, loops, branches) {
+    target <- sampled_target(outcome, ctx)
+    b <- if (is.null(target)) NULL else outcome_base(target)
+    if (is.null(b) || !drawn(b)) return(invisible())
+    sites[[length(sites) + 1]] <<- list(base = b, target = unwrap_reshape(target), line = s$line,
+                                        loops = loops, branches = branches)
+  }
+  quietly <- function(expr) tryCatch(expr, stan2r_unsupported = function(e) NULL)  # reported by the translator
+  target_terms <- function(e, s, loops, branches) {
+    acc <- if (identical(e$node, "Call") && e$name %in% c("log_sum_exp", "sum") && length(e$args) == 1 &&
+               identical(e$args[[1]]$node, "Var")) ctx$accumulators[[e$args[[1]]$name]]
+    if (!is.null(acc)) {
+      # log_sum_exp(lp) draws its outcome once; sum(lp) draws at each assignment to lp
+      if (acc$reducer == "log_sum_exp") add_site(acc$outcome, s, loops, branches)
+      return(invisible())
+    }
+    for (t in sum_terms(e)) {
+      x <- t$expr
+      if (t$sign < 0) next
+      if (is_lp_call(x)) {
+        add_site(x$args[[1]], s, loops, branches)
+      } else if (identical(x$node, "Call") && x$name %in% c("log_sum_exp", "log_mix") && length(ir_find(x, is_lp_call))) {
+        comps <- quietly(mixture_components(x, ctx))
+        if (length(comps) && !is.null(comps[[1]])) add_site(comps[[1]]$call$args[[1]], s, loops, branches)
+      }
+    }
+  }
+  visit <- function(s, loops, branches) {
+    switch(s$node,
+      Tilde = add_site(s$arg, s, loops, branches),
+      TargetPE = target_terms(s$expr, s, loops, branches),
+      Return = if (!is.null(ctx$derived_outcome) && !is.null(s$value)) target_terms(s$value, s, loops, branches),
+      Assign = {
+        acc <- ctx$accumulators[[outcome_base(s$lhs) %||% ""]]
+        split <- if (!is.null(acc) && acc$reducer == "sum") quietly(split_weight(s$rhs, ctx))
+        if (!is.null(split)) add_site(split$call$args[[1]], s, loops, branches)
+      },
+      For = visit(s$body, c(loops, list(list(kind = "for", var = s$var, lower = s$lower, upper = s$upper))), branches),
+      ForEach = visit(s$body, c(loops, list(list(kind = "foreach", var = s$var))), branches),
+      While = visit(s$body, c(loops, list(list(kind = "while", var = NULL))), branches),
+      If = {
+        n_if <<- n_if + 1L
+        id <- n_if
+        visit(s$then, loops, c(branches, list(list(id = id, branch = 1L, in_loop = length(loops) > 0))))
+        if (!is.null(s$otherwise)) visit(s$otherwise, loops, c(branches, list(list(id = id, branch = 2L, in_loop = length(loops) > 0))))
+      },
+      Block = , Profile = for (k in s$stmts) visit(k, loops, branches),
+      invisible())
+  }
+  for (s in stmts) visit(s, list(), list())
+
+  for (site in sites) {
+    pos <- index_positions(site$target)
+    for (loop in site$loops) {
+      varying <- loop$kind == "for" && any(vapply(pos %||% list(), function(ix) {
+        ix$kind == "single" && identical(linear_index(ix$expr)$sym, loop$var)
+      }, logical(1)))
+      if (!varying) {
+        what <- if (is.null(loop$var)) "while loop" else sprintf("loop over '%s'", loop$var)
+        stan2r_unsupported(sprintf(paste0("cannot show that each iteration of the %s draws a different element ",
+                                          "with '%s ~ ...'; a variable with several density factors cannot be simulated ",
+                                          "statement by statement"), what, stan_expr_text(site$target)),
+                           site$line, "repeated density factors")
+      }
+    }
+  }
+  for (i in seq_along(sites)) for (j in seq_len(i - 1)) {
+    a <- sites[[j]]
+    b <- sites[[i]]
+    if (a$base != b$base || exclusive_sites(a, b) || disjoint_sites(a, b)) next
+    also <- if (isTRUE(a$line != b$line)) sprintf(" (another is on line %d)", a$line) else ""
+    stan2r_unsupported(sprintf(paste0("'%s' has more than one density factor%s; Stan's distribution is their ",
+                                      "product, which drawing one statement after another does not reproduce"),
+                               a$base, also), b$line, "repeated density factors")
+  }
+  invisible(NULL)
+}
+
+# indices of a Var/Index chain, outermost array dimension first; NULL when a slice is indexed again
+index_positions <- function(t) {
+  if (identical(t$node, "Var")) return(list())
+  inner <- index_positions(t$arg)
+  if (is.null(inner) || any(vapply(inner, function(ix) ix$kind != "single", logical(1)))) return(NULL)
+  c(inner, t$indices)
+}
+
+# an index as sym + k, with k an integer literal offset and sym the remaining Stan text ("" for a constant)
+linear_index <- function(e) {
+  if (identical(e$node, "Int")) return(list(sym = "", k = as.numeric(e$value)))
+  if (identical(e$node, "BinOp") && e$op %in% c("+", "-")) {
+    if (identical(e$rhs$node, "Int")) {
+      l <- linear_index(e$lhs)
+      return(list(sym = l$sym, k = l$k + (if (e$op == "+") 1 else -1) * as.numeric(e$rhs$value)))
+    }
+    if (e$op == "+" && identical(e$lhs$node, "Int")) {
+      r <- linear_index(e$rhs)
+      return(list(sym = r$sym, k = r$k + as.numeric(e$lhs$value)))
+    }
+  }
+  list(sym = stan_expr_text(e), k = 0)
+}
+
+# the range [lo, hi] of values an index takes over the site's loops (NULL ends are unbounded), and
+# `values`, the index values themselves when they are integer literals
+index_range <- function(ix, loops) {
+  loop_vars <- unlist(lapply(loops, `[[`, "var"))
+  fixed <- function(e) if (is.null(e) || any(expr_vars(e) %in% loop_vars)) NULL else linear_index(e)
+  switch(ix$kind,
+    single = {
+      v <- linear_index(ix$expr)
+      if (v$sym == "") return(list(lo = v, hi = v, values = v$k))
+      loop <- Filter(function(l) identical(l$var, v$sym), loops)
+      if (!length(loop)) return(if (is.null(fixed(ix$expr))) list() else list(lo = v, hi = v))
+      loop <- loop[[1]]
+      if (loop$kind != "for") return(list())
+      shift <- function(b) {
+        b <- fixed(b)
+        if (is.null(b)) NULL else list(sym = b$sym, k = b$k + v$k)
+      }
+      list(lo = shift(loop$lower), hi = shift(loop$upper))
+    },
+    multi = {
+      elems <- if (identical(ix$expr$node, "ArrayExpr")) ix$expr$elems else list()
+      if (!length(elems) || !all(vapply(elems, function(x) identical(x$node, "Int"), logical(1)))) return(list())
+      vals <- vapply(elems, function(x) as.numeric(x$value), 0)
+      list(lo = list(sym = "", k = min(vals)), hi = list(sym = "", k = max(vals)), values = vals)
+    },
+    between = list(lo = fixed(ix$lower), hi = fixed(ix$upper)),
+    upfrom = list(lo = fixed(ix$lower)),
+    downfrom = list(hi = fixed(ix$upper)),
+    list())
+}
+
+# two sites draw provably different elements: some index position has non-overlapping ranges
+disjoint_sites <- function(a, b) {
+  pa <- index_positions(a$target)
+  pb <- index_positions(b$target)
+  below <- function(x, y) !is.null(x) && !is.null(y) && x$sym == y$sym && x$k < y$k
+  for (p in seq_len(min(length(pa), length(pb)))) {
+    ra <- index_range(pa[[p]], a$loops)
+    rb <- index_range(pb[[p]], b$loops)
+    if (below(ra$hi, rb$lo) || below(rb$hi, ra$lo)) return(TRUE)
+    if (!is.null(ra$values) && !is.null(rb$values) && !length(intersect(ra$values, rb$values))) return(TRUE)
+  }
+  FALSE
+}
+
+# sites in different branches of one if/else never both run (inside a loop: for the same element)
+exclusive_sites <- function(a, b) {
+  for (x in a$branches) for (y in b$branches) {
+    if (x$id == y$id && x$branch != y$branch) {
+      return(!x$in_loop || identical(stan_expr_text(a$target), stan_expr_text(b$target)))
+    }
+  }
+  FALSE
 }
 
 #### statements ####
@@ -1386,7 +1558,10 @@ derive_udf_draw <- function(dist, ctx) {
   ctx$accumulators <- find_accumulators(body_stmts, accumulator_targets(body_stmts, "Return"), ctx)
   ctx$observed_dependent <- observed_dependent(body_stmts, ctx)
   ctx$data_dependent <- ctx$observed_dependent
-  body <- tryCatch(tr_body(def$body, ctx, 1), stan2r_unsupported = function(e) {
+  body <- tryCatch({
+    check_repeated_factors(body_stmts, ctx)
+    tr_body(def$body, ctx, 1)
+  }, stan2r_unsupported = function(e) {
     stan2r_unsupported(sprintf("cannot simulate from user-defined %s_lpdf (no %s_rng()): %s", dist, dist,
                                sub("^Stan2R: unsupported: ", "", conditionMessage(e))),
                        saved$line, "user-defined distribution without _rng")

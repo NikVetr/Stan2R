@@ -269,3 +269,75 @@ test_that("ordinal outcomes use the cutpoints of their own observation", {
   dat <- list(y = c(1L, 1L, 1L), eta = 0, c = c(-1, 1))
   expect_length(run_code(tr(code, dat = dat), dat)$y, 3)
 })
+
+test_that("a drawn variable with several density factors is an error, whatever their order", {
+  skip_if_no_stanc()
+  repeated <- list(
+    "parameters { real x; } model { x ~ normal(0, 1); x ~ normal(10, 1); }",
+    "parameters { real x; } model { x ~ normal(10, 1); x ~ normal(0, 1); }",
+    "parameters { vector[2] b; } model { b ~ normal(0, 5); b[1] ~ normal(0, 1); }",
+    "parameters { vector[2] b; } model { b[1] ~ normal(0, 1); b ~ normal(0, 5); }",
+    "parameters { real x; } model { target += normal_lpdf(x | 0, 1) + normal_lpdf(x | 10, 1); }",
+    "parameters { real x; } model { x ~ normal(0, 1); target += normal_lpdf(x | 10, 1); }",
+    "parameters { real x; } model { for (k in 1:2) x ~ normal(0, 1); }",
+    "parameters { vector[3] b; } model { for (n in 1:3) { b[n] ~ normal(0, 1); b[n] ~ normal(1, 1); } }",
+    "parameters { vector[3] b; } model { for (n in 1:2) b[n] ~ normal(0, 1); for (n in 2:3) b[n] ~ normal(1, 1); }",
+    "parameters { vector[3] b; } model { b[1:2] ~ normal(0, 1); b[2:3] ~ normal(1, 1); }",
+    "parameters { vector[4] b; } model { b[{1, 3}] ~ normal(0, 1); b[{3, 4}] ~ normal(1, 1); }")
+  for (code in repeated) {
+    for (mode in c("prior_predictive", "prior_density")) {
+      expect_equal(unsupported_construct(code, mode), "repeated density factors", info = paste(code, mode))
+    }
+  }
+  # observed data are drawn in the predictive modes
+  dat <- list(N = 3, y = c(0, 0, 0))
+  code <- "data { int N; vector[N] y; } parameters { real mu; }
+           model { mu ~ normal(0, 1); for (n in 1:N) y[n] ~ normal(mu, 1); y ~ normal(0, 10); }"
+  expect_equal(unsupported_construct(code, dat = dat), "repeated density factors")
+  expect_equal(unsupported_construct(code, "posterior_predictive", dat = dat, samps = data.frame(mu = 0)),
+               "repeated density factors")
+  # a data index cannot be shown to pick different elements
+  code_idx <- "data { int N; array[N] int idx; vector[N] y; } parameters { real mu; }
+               model { mu ~ normal(0, 1); for (n in 1:N) y[idx[n]] ~ normal(mu, 1); }"
+  expect_equal(unsupported_construct(code_idx, dat = list(N = 2, idx = 1:2, y = c(0, 0))), "repeated density factors")
+  # a user-defined density without an _rng whose body has two factors for its outcome
+  code_udf <- "functions { real twice_lpdf(real y, real m) { return normal_lpdf(y | m, 1) + normal_lpdf(y | -m, 1); } }
+               data { real y; } parameters { real m; } model { m ~ normal(0, 1); y ~ twice(m); }"
+  err <- tryCatch(tr(code_udf, dat = list(y = 0)), error = function(e) e)
+  expect_s3_class(err, "stan2r_unsupported")
+  expect_match(conditionMessage(err), "more than one density factor")
+})
+
+test_that("factors on different elements, exclusive branches and posterior draws are not repeated", {
+  skip_if_no_stanc()
+  ok <- list(
+    "parameters { vector[2] b; } model { b[1] ~ normal(0, 1); b[2] ~ normal(0, 5); }",
+    "parameters { vector[3] b; } model { b[1] ~ normal(0, 1); b[2:3] ~ normal(0, 5); }",
+    "parameters { matrix[2, 2] m; } model { for (i in 1:2) { m[i, 1] ~ normal(0, 1); m[i, 2] ~ normal(5, 1); } }",
+    "parameters { array[3] vector[2] z; } model { for (i in 1:3) for (j in 1:2) z[i, j] ~ normal(0, 1); }",
+    "parameters { vector[4] b; } model { for (k in 1:2) b[k] ~ normal(0, 1); for (k in 3:4) b[k] ~ normal(5, 1); }",
+    "parameters { vector[4] b; } model { b[{1, 3}] ~ normal(0, 1); b[{2, 4}] ~ normal(5, 1); }")
+  for (code in ok) expect_type(tr(code), "character")
+  dat <- list(T = 4, y = rep(0, 4))
+  ar_first <- "data { int T; vector[T] y; } parameters { real<lower=0> s; }
+               model { s ~ exponential(1); y[1] ~ normal(0, s); for (t in 2:T) y[t] ~ normal(y[t - 1], s); }"
+  ar_last <- "data { int T; vector[T] y; } parameters { real<lower=0> s; }
+              model { s ~ exponential(1); for (t in 1:(T - 1)) y[t] ~ normal(0, s); y[T] ~ normal(y[T - 1], s); }"
+  for (code in c(ar_first, ar_last)) expect_true(all(is.finite(run_code(tr(code, dat = dat), dat)$y)))
+  branches <- "data { int N; array[N] int c; vector[N] y; } parameters { real mu; }
+               model { mu ~ normal(0, 1); for (n in 1:N) { if (c[n]) y[n] ~ normal(mu, 1); else y[n] ~ normal(0, 1); } }"
+  dat_b <- list(N = 2, c = c(1L, 0L), y = c(0, 0))
+  expect_true(all(is.finite(run_code(tr(branches, dat = dat_b), dat_b)$y)))
+  # parameters fixed by a posterior draw are not drawn, so their priors are not combined
+  twice <- "parameters { real x; } model { x ~ normal(0, 1); x ~ normal(10, 1); }"
+  expect_equal(run_code(tr(twice, "posterior_predictive", samps = data.frame(x = 4)), list())$x, 4)
+})
+
+test_that("density modes multiply every factor of an observed variable", {
+  skip_if_no_stanc()
+  code <- "data { int N; vector[N] y; } parameters { real mu; }
+           model { mu ~ normal(0, 1); y ~ normal(mu, 1); y[2] ~ normal(0, 10); target += normal_lpdf(y | 1, 2); }"
+  dat <- list(N = 2, y = c(0.3, -1.2))
+  out <- run_code(tr(code, "posterior_density", dat = dat, samps = data.frame(mu = 0.5)), dat)
+  expect_equal(out$y, dnorm(dat$y, 0.5, 1) * c(1, dnorm(-1.2, 0, 10)) * dnorm(dat$y, 1, 2))
+})
