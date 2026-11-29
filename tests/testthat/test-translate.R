@@ -187,3 +187,61 @@ test_that("affine left-hand sides invert to the value whose expression was drawn
   expect_true(all(xs > 0))
   expect_gt(ks.test(xs - 1, function(q) (pnorm(q) - pnorm(-1)) / (1 - pnorm(-1)))$p.value, 1e-3)
 })
+
+unsupported_construct <- function(code, ...) {
+  err <- tryCatch(tr(code, ...), error = function(e) e)
+  expect_s3_class(err, "stan2r_unsupported")
+  err$construct
+}
+
+test_that("truncated priors are drawn from T[L, U] intersected with the declared bounds", {
+  skip_if_no_stanc()
+  trunc_cdf <- function(lo, hi, mu = 0) function(q) (pnorm(q, mu) - pnorm(lo, mu)) / (pnorm(hi, mu) - pnorm(lo, mu))
+  cases <- list(list(code = "parameters { real<lower=0> x; } model { x ~ normal(0, 1) T[-1, 1]; }", lo = 0, hi = 1, mu = 0),
+                list(code = "parameters { real<lower=0> x; } model { x ~ normal(0, 1) T[, 1]; }", lo = 0, hi = 1, mu = 0),
+                list(code = "parameters { real<lower=0, upper=1> x; } model { x ~ normal(0.5, 1) T[0, ]; }", lo = 0, hi = 1, mu = 0.5),
+                list(code = "parameters { real<upper=2> x; } model { x ~ normal(0, 1) T[1, 3]; }", lo = 1, hi = 2, mu = 0))
+  for (cs in cases) {
+    code <- tr(cs$code)
+    xs <- vapply(run_many(code, list(), 3000, seed = 12), `[[`, 0, "x")
+    expect_true(all(xs >= cs$lo & xs <= cs$hi), info = cs$code)
+    expect_gt(ks.test(xs, trunc_cdf(cs$lo, cs$hi, cs$mu))$p.value, 1e-3, label = cs$code)
+  }
+  # bounds known only from data are intersected in the generated code
+  dat <- list(L = 0.5, a = -1)
+  code <- tr("data { real L; real a; } parameters { real<lower=L> x; } model { x ~ normal(0, 1) T[a, ]; }", dat = dat)
+  expect_match(code, "pmax(a, L)", fixed = TRUE)
+  xs <- vapply(run_many(code, dat, 2000, seed = 13), `[[`, 0, "x")
+  expect_true(all(xs >= 0.5))
+  # no overlap: Stan has no valid value either
+  expect_equal(unsupported_construct("parameters { real<lower=2> x; } model { x ~ normal(0, 1) T[-1, 1]; }"),
+               "truncation outside declared bounds")
+  # a declared bound that cuts into T[L, U] leaves a parameter-dependent normaliser behind
+  expect_warning(stan2r(stan_program("parameters { real m; real<lower=0> x; } model { m ~ normal(0, 1); x ~ normal(m, 1) T[-1, 1]; }"),
+                        "prior_predictive"), "normalising constant depends on other parameters")
+  expect_no_warning(stan2r(stan_program("parameters { real m; real<lower=-2> x; } model { m ~ normal(0, 1); x ~ normal(m, 1) T[-1, 1]; }"),
+                           "prior_predictive"))
+})
+
+test_that("observations outside T[L, U] have density zero", {
+  skip_if_no_stanc()
+  code <- "data { int N; vector[N] y; } parameters { real mu; } model { mu ~ normal(0, 1); y ~ normal(mu, 1) T[0, 1]; }"
+  dat <- list(N = 3, y = c(2, 0.5, -0.1))
+  for (mode in c("posterior_density", "prior_density")) {
+    out <- run_code(tr(code, mode, dat = dat, samps = data.frame(mu = 0)), dat)
+    mu <- out$mu
+    expect_equal(out$y, c(0, dnorm(0.5, mu, 1) / (pnorm(1, mu) - pnorm(0, mu)), 0), info = mode)
+  }
+  # discrete: T[1, ] includes 1 and excludes 0
+  code_d <- "data { int N; array[N] int y; } parameters { real<lower=0> lam; } model { lam ~ exponential(1); y ~ poisson(lam) T[1, ]; }"
+  dat_d <- list(N = 3, y = c(0L, 1L, 3L))
+  out <- run_code(tr(code_d, "posterior_density", dat = dat_d, samps = data.frame(lam = 2)), dat_d)
+  expect_equal(out$y, c(0, dpois(c(1, 3), 2) / (1 - dpois(0, 2))))
+  # one-sided truncation through a CDF without a native R form
+  code_g <- "data { real y; } parameters { real<lower=0> s; } model { s ~ exponential(1); y ~ double_exponential(0, s) T[, 1]; }"
+  for (y in c(1.5, 0.2)) {
+    out <- run_code(tr(code_g, "posterior_density", dat = list(y = y), samps = data.frame(s = 2)), list(y = y))
+    expected <- if (y > 1) 0 else exp(-abs(y) / 2) / 4 / (1 - 0.5 * exp(-1 / 2))
+    expect_equal(out$y, expected, info = y)
+  }
+})

@@ -582,33 +582,35 @@ sampling_draw_code <- function(outcome, dist, origin, args, truncation, ctx, imp
     stan2r_unsupported(sprintf("scalar outcome %s with vectorised distribution arguments", stan_expr_text(outcome)),
                        ctx$line, "scalar outcome with vector arguments")
   }
-  bounds <- truncation
-  implicit <- FALSE
-  if (is.null(bounds) && transform$kind %in% c("bounds", "positive_ordered")) {
+  declared <- NULL
+  if (transform$kind %in% c("bounds", "positive_ordered")) {
     if (!is.null(aff)) {
       raw <- list(lower = if (transform$kind == "positive_ordered") list(node = "Int", value = "0", type = list(base = "int", adims = 0L), ad = "DataOnly") else transform$lower,
                   upper = if (transform$kind == "positive_ordered") NULL else transform$upper)
       idx <- function(b) if (is.null(b) || type_rank(b$type) == 0 || !identical(ol$target$node, "Index")) b else
         list(node = "Index", arg = b, indices = ol$target$indices, type = ol$target$type, ad = b$ad)
-      bounds <- affine_bounds(aff, list(lower = idx(raw$lower), upper = idx(raw$upper)), ctx)
+      declared <- affine_bounds(aff, list(lower = idx(raw$lower), upper = idx(raw$upper)), ctx)
       # drop mapped bounds that are constants equal to the distribution's support
       at_support <- function(b, sup) {
         if (is.null(b) || !is.numeric(sup) && is.na(suppressWarnings(as.numeric(sup)))) return(is.null(b))
         v <- constant_value(translate_expr(b, ctx)$code)
         !is.na(v) && v == as.numeric(sup)
       }
-      if (at_support(bounds$lower, da$def$support[1])) bounds$lower <- NULL
-      if (at_support(bounds$upper, da$def$support[2])) bounds$upper <- NULL
-      if (is.null(bounds$lower) && is.null(bounds$upper)) bounds <- NULL
+      if (at_support(declared$lower, da$def$support[1])) declared$lower <- NULL
+      if (at_support(declared$upper, da$def$support[2])) declared$upper <- NULL
+      if (is.null(declared$lower) && is.null(declared$upper)) declared <- NULL
     } else {
-      bounds <- implicit_truncation(transform, outcome, da, ctx)
+      declared <- implicit_truncation(transform, outcome, da, ctx)
     }
-    implicit <- !is.null(bounds)
   }
+  # Stan's density is zero outside both T[L, U] and the declared bounds, so draws come from their intersection
+  implicit <- is.null(truncation) && !is.null(declared)
+  bounds <- intersect_bounds(truncation, declared, base, ctx)
   rhs <- if (is.null(bounds)) {
     fill_template(dist_template(da, "r", ctx), c(da$values, list(n = n)))
   } else {
-    if (implicit) check_implicit_truncation(da, args, bounds, base, ctx)
+    # declared bounds that cut into the distribution (or into T[L, U]) leave Stan's normaliser behind
+    if (!is.null(declared) && !identical(bounds, truncation)) check_implicit_truncation(da, args, bounds, base, ctx)
     half_draw_code(da, bounds, n, ctx) %||% truncated_draw_code(da, bounds, n, ctx)
   }
   if (transform$kind %in% c("ordered", "positive_ordered")) rhs <- ordered_draw(rhs, args, base, ctx)
@@ -696,6 +698,32 @@ implicit_truncation <- function(transform, outcome, da, ctx) {
   if (same_as_support(upper, da$def$support[2])) upper <- NULL
   if (is.null(lower) && is.null(upper)) return(NULL)
   list(lower = lower, upper = upper)
+}
+
+# T[L, U] intersected with a parameter's declared bounds (larger lower bound, smaller upper bound);
+# bounds that are not both numeric constants are compared in the generated code with pmax()/pmin()
+intersect_bounds <- function(truncation, declared, base, ctx) {
+  if (is.null(truncation) || is.null(declared)) return(truncation %||% declared)
+  value <- function(b) constant_value(translate_expr(b, ctx)$code)
+  pick <- function(t, d, lower) {
+    if (is.null(t) || is.null(d)) return(t %||% d)
+    tv <- value(t)
+    dv <- value(d)
+    if (!is.na(tv) && !is.na(dv)) {
+      t_inside <- if (lower) tv >= dv else tv <= dv
+      return(if (t_inside) t else d)
+    }
+    if (identical(translate_expr(t, ctx)$code, translate_expr(d, ctx)$code)) return(t)
+    list(node = "Call", name = if (lower) "fmax" else "fmin", origin = "StanLib", suffix = "FnPlain",
+         args = list(t, d), type = if (type_rank(d$type) > type_rank(t$type)) d$type else t$type,
+         ad = if (identical(t$ad, "DataOnly") && identical(d$ad, "DataOnly")) "DataOnly" else "AutoDiffable")
+  }
+  out <- list(lower = pick(truncation$lower, declared$lower, TRUE), upper = pick(truncation$upper, declared$upper, FALSE))
+  if (!is.null(out$lower) && !is.null(out$upper) && isTRUE(value(out$lower) >= value(out$upper))) {
+    stan2r_unsupported(sprintf("truncation of '%s' that leaves no values inside its declared bounds", base),
+                       ctx$line, "truncation outside declared bounds")
+  }
+  out
 }
 
 symmetric_families <- c("normal", "std_normal", "student_t", "cauchy", "double_exponential", "logistic")
@@ -801,18 +829,22 @@ sampling_density_code <- function(outcome, dist, origin, suffix, args, truncatio
   d <- fill_template(dist_template(da, "d", ctx), c(da$values, list(y = r_paren(y))))
   if (isTRUE(da$def$multivariate)) return(d)
   if (scalar_outcome && any(vapply(args, function(a) type_rank(a$type) > 0, logical(1)))) d <- paste0("sum(", d, ")")
-  if (!is.null(truncation) && isTRUE(da$def$p_native)) {
+  if (is.null(truncation)) return(d)
+  lower <- if (!is.null(truncation$lower)) translate_expr(truncation$lower, ctx) else NULL
+  upper <- if (!is.null(truncation$upper)) translate_expr(truncation$upper, ctx) else NULL
+  if (isTRUE(da$def$p_native)) {
     d <- paste0(d, " - ", native_log_mass(da, truncation$lower, truncation$upper, ctx))
-  } else if (!is.null(truncation)) {
+  } else {
     p_tpl <- dist_template(da, "p", ctx)
     cdf <- function(at) fill_template(p_tpl, c(da$values, list(y = at, opts = "")))
-    lower <- if (!is.null(truncation$lower)) translate_expr(truncation$lower, ctx) else NULL
-    upper <- if (!is.null(truncation$upper)) translate_expr(truncation$upper, ctx) else NULL
     pl <- if (is.null(lower)) "0" else cdf(if (isTRUE(da$def$discrete)) paste0(wrap(lower, PREC_ADD), " - 1") else wrap(lower, PREC_ATOM))
     pu <- if (is.null(upper)) "1" else cdf(wrap(upper, PREC_ATOM))
     d <- paste0(d, " - log(", pu, " - ", pl, ")")
   }
-  d
+  # as in Stan, an outcome outside T[L, U] has density zero
+  outside <- c(if (!is.null(lower)) paste0(wrap(y, PREC_CMP + 1), " < ", wrap(lower, PREC_CMP + 1)),
+               if (!is.null(upper)) paste0(wrap(y, PREC_CMP + 1), " > ", wrap(upper, PREC_CMP + 1)))
+  paste0("ifelse(", paste(outside, collapse = " | "), ", -Inf, ", d, ")")
 }
 
 # target += ...: density terms, mixtures, and other increments

@@ -64,9 +64,10 @@ flowchart LR
     explicit `stan2r_unsupported` errors with the construct and line.
   - Declared bounds on a parameter truncate its prior (inverse-CDF sampling, or
     rejection when no quantile function exists), unless the bound equals the
-    distribution's support. When the truncation's normaliser depends on other
+    distribution's support; with an explicit `T[L, U]` the draw uses the
+    intersection. When the truncation's normaliser depends on other
     parameters, the generated code differs from Stan's joint prior and Stan2R
-    warns.
+    warns. Truncated densities are zero outside `T[L, U]`.
   - In the prior modes, transformed-parameter and model statements are
     reordered by a stable topological sort of their reads and writes, so every
     parameter is drawn before it is used.

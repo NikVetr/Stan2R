@@ -98,7 +98,7 @@ Other utilities:
 - Types: `int`, `real`, `vector`, `row_vector`, `matrix`, arrays of any of these, and the constrained types `simplex`, `ordered`, `positive_ordered`, `unit_vector`, `sum_to_zero_vector`, `cholesky_factor_corr`, `corr_matrix`, `cov_matrix`, `cholesky_factor_cov`, offset/multiplier.
 - Operators with Stan's meaning for each type (matrix products, left and right division, transposes, integer division and modulus, elementwise operators), indexing with single, multiple and range indexes, and about 200 library functions.
 - 57 distributions in Stan's parameterisations, for sampling statements and `*_lpdf`/`*_lpmf`/`*_cdf`/`*_lcdf`/`*_lccdf`/`*_rng` calls, including multivariate ones (`multi_normal`, `multi_normal_cholesky`, `multi_student_t`, `dirichlet`, `lkj_corr_cholesky`, `wishart`, ...), plus the GLM forms `normal_id_glm`, `bernoulli_logit_glm`, `poisson_log_glm` and `neg_binomial_2_log_glm`.
-- Truncation `T[L, U]`, and declared bounds on parameters (a bounded prior is drawn from the distribution truncated to the bounds).
+- Truncation `T[L, U]`, and declared bounds on parameters (a bounded prior is drawn from the distribution truncated to the bounds; with both, from their intersection). In the density modes an outcome outside `T[L, U]` has density 0, as in Stan.
 - Sampling statements and `target += dist_lpdf(y | ...)` terms, `to_vector(x) ~ ...`, mixtures written with `log_sum_exp(...)`, `log_mix(...)`, or an accumulator (`lp[k] = log(w[k]) + dist_lpdf(y[n] | ...); target += log_sum_exp(lp)`).
 - Parameters without a sampling statement whose implied prior is proper: bounded reals (uniform), `simplex`, `unit_vector`, `cholesky_factor_corr`, `corr_matrix`.
 - User-defined distributions: simulated with their `_rng` function, or, if there is none, by translating the `_lpdf` body as a small model of its first argument.
@@ -116,7 +116,7 @@ Stan2R stops with an error that names the construct and its line rather than wri
 - complex numbers and tuples;
 - circular dependencies between parameters and transformed parameters through observed data (for example a transformed parameter that uses lagged outcomes).
 
-Two approximations produce a warning instead: a bounded parameter whose prior's arguments depend on other parameters (Stan's joint prior then also includes the truncation's normalising constant), and `ordered` parameters whose prior arguments differ by element.
+Two approximations produce a warning instead: a bounded parameter whose prior's arguments depend on other parameters, including a `T[L, U]` prior that the declared bounds narrow further (Stan's joint prior then also includes the truncation's normalising constant), and `ordered` parameters whose prior arguments differ by element.
 
 ### Validation
 
