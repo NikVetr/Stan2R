@@ -25,12 +25,14 @@ stanc_json <- function(path, flag, data_file = NULL) {
   structure(jsonlite::fromJSON(out, simplifyVector = TRUE), file = attr_file)
 }
 
-# one CmdStan-style draws row from a list of values
-draw_row <- function(values) {
+# one CmdStan-style draws row from a list of values; `ranks` gives each variable's
+# declared number of indices, so a container of one element is still indexed
+draw_row <- function(values, ranks) {
   cols <- list()
   for (nm in names(values)) {
     v <- values[[nm]]
-    if (length(dim(v)) >= 2 || length(v) > 1 || is.list(v)) {
+    if (ranks[[nm]] > 0 && length(v) == 1 && !is.list(v)) dim(v) <- rep(1L, ranks[[nm]])
+    if (length(dim(v)) >= 1 || length(v) > 1 || is.list(v)) {
       v <- if (is.list(v)) do.call(rbind, v) else v
       if (is.null(dim(v))) dim(v) <- length(v)
       idx <- arrayInd(seq_along(v), dim(v))
@@ -65,11 +67,13 @@ for (f in files) {
       rows[[length(rows) + 1]] <- row
       next
     }
-    samps <- if (!is.null(inits)) tryCatch(draw_row(inits), error = function(e) NULL) else NULL
+    ranks <- vapply(program$symbols$decl, function(d) length(d$stype$array_dims) + length(d$stype$dims), 0L)
+    names(ranks) <- program$symbols$name
+    samps <- if (!is.null(inits)) tryCatch(draw_row(inits, ranks), error = function(e) NULL) else NULL
     if (is.null(samps) && !is.null(prior_out)) {
       # no mock inits from stanc: use the parameters of the prior predictive run
       params <- program$symbols$name[program$symbols$role == "param"]
-      samps <- tryCatch(draw_row(prior_out[params]), error = function(e) NULL)
+      samps <- tryCatch(draw_row(prior_out[params], ranks), error = function(e) NULL)
     }
     code <- tryCatch(withCallingHandlers(
       stan2r(program, mode, dat = dat, samps = if (mode == "prior_predictive") NULL else samps),
